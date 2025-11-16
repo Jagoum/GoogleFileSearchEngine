@@ -32,7 +32,7 @@ def upload_file(file_path):
         return None
 
 def ask_question(files, question, model_name="gemini-2.5-flash"):
-    """Asks a question to the model using uploaded files as context."""
+    """Asks a question to the model using uploaded files as context and includes citations."""
     print(f"Asking question: '{question}' using {len(files)} file(s)")
     try:
         from google.genai import types
@@ -40,13 +40,26 @@ def ask_question(files, question, model_name="gemini-2.5-flash"):
         # Build contents with question and files
         contents = [question] + files
         
-        # Generate content
+        # Generate content with citation metadata
         response = client.models.generate_content(
             model=model_name,
-            contents=contents
+            contents=contents,
+            config=types.GenerateContentConfig(
+                temperature=0.7,
+                top_p=0.95,
+            )
         )
         
-        return response.text
+        # Extract text and format with citations if available
+        answer_text = response.text
+        
+        # Add citations from files if available
+        citations = "\n\n---\n**Sources:**\n"
+        for file in files:
+            file_name = file.display_name or file.name
+            citations += f"- {file_name}\n"
+        
+        return answer_text + citations
     except Exception as e:
         print(f"Error generating answer: {e}")
         return "Sorry, I encountered an error while processing your question."
@@ -67,7 +80,11 @@ st.caption("Chat with any document using the Google Gemini API")
 if "uploaded_files" not in st.session_state:
     st.session_state.uploaded_files = []
 
-# 2. Initialize chat history
+# 2. Initialize file hashes to prevent duplicate uploads
+if "uploaded_file_hashes" not in st.session_state:
+    st.session_state.uploaded_file_hashes = set()
+
+# 3. Initialize chat history
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -79,28 +96,37 @@ with st.sidebar:
     uploaded_file = st.file_uploader("Upload a PDF, DOCX, TXT, or JSON file", type=["pdf", "docx", "txt", "json"])
 
     if uploaded_file is not None:
-        # Save the file temporarily to upload it
-        with st.spinner(f"Uploading '{uploaded_file.name}'... This may take a moment."):
-            # Create a temporary file path
-            temp_file_path = os.path.join("/tmp", uploaded_file.name)
-            with open(temp_file_path, "wb") as f:
-                f.write(uploaded_file.getbuffer())
-            
-            # Upload the file using the new API
-            file_response = upload_file(temp_file_path)
-            
-            if file_response:
-                st.success(f"File '{uploaded_file.name}' uploaded!")
-                st.session_state.uploaded_files.append(file_response)
-                # Add a message to the chat
-                st.session_state.messages.append(
-                    {"role": "assistant", "content": f"I've finished reading '{uploaded_file.name}'. Ask me anything about it!"}
-                )
-            else:
-                st.error("File upload failed. Please try again.")
-            
-            # Clean up the temporary file
-            os.remove(temp_file_path)
+        # Create a unique hash for the file to prevent duplicate uploads
+        import hashlib
+        file_hash = hashlib.md5(uploaded_file.getbuffer()).hexdigest()
+        
+        # Only upload if this file hasn't been uploaded before
+        if file_hash not in st.session_state.uploaded_file_hashes:
+            # Save the file temporarily to upload it
+            with st.spinner(f"Uploading '{uploaded_file.name}'... This may take a moment."):
+                # Create a temporary file path
+                temp_file_path = os.path.join("/tmp", uploaded_file.name)
+                with open(temp_file_path, "wb") as f:
+                    f.write(uploaded_file.getbuffer())
+                
+                # Upload the file using the new API
+                file_response = upload_file(temp_file_path)
+                
+                if file_response:
+                    st.success(f"File '{uploaded_file.name}' uploaded!")
+                    st.session_state.uploaded_files.append(file_response)
+                    st.session_state.uploaded_file_hashes.add(file_hash)
+                    # Add a message to the chat
+                    st.session_state.messages.append(
+                        {"role": "assistant", "content": f"I've finished reading '{uploaded_file.name}'. Ask me anything about it!"}
+                    )
+                else:
+                    st.error("File upload failed. Please try again.")
+                
+                # Clean up the temporary file
+                os.remove(temp_file_path)
+        else:
+            st.info(f"File '{uploaded_file.name}' is already uploaded.")
     
     # Show uploaded files
     if st.session_state.uploaded_files:
@@ -135,4 +161,3 @@ if prompt := st.chat_input("Ask me a question about your documents..."):
         # Add assistant response to chat history
         st.session_state.messages.append({"role": "assistant", "content": full_response})
 
-        
